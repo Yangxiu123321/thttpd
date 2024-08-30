@@ -1,6 +1,6 @@
 /* libhttpd.h - defines for libhttpd
 **
-** Copyright © 1995,1998,1999,2000,2001 by Jef Poskanzer <jef@mail.acme.com>.
+** Copyright ï¿½ 1995,1998,1999,2000,2001 by Jef Poskanzer <jef@mail.acme.com>.
 ** All rights reserved.
 **
 ** Redistribution and use in source and binary forms, with or without
@@ -36,7 +36,9 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/stat.h>
+#include <stdio.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 #ifdef __cplusplus
 #if __cplusplus
@@ -154,6 +156,7 @@ typedef struct {
     struct stat sb;
     int conn_fd;
     char* file_address;
+    int distrib_flag; //distrib link flag
     } httpd_conn;
 
 /* Methods. */
@@ -178,7 +181,6 @@ typedef struct {
 #define CHST_CRLF 9
 #define CHST_CRLFCR 10
 #define CHST_BOGUS 11
-
 
 /* Initializes.  Does the socket(), bind(), and listen().   Returns an
 ** httpd_server* which includes a socket fd that you can select() on.
@@ -301,9 +303,14 @@ void httpd_logstats( long secs );
 void strdecode( char* to, char* from );
 
 void add_response( httpd_conn* hc, char* str );
-
+void add_customresponse( httpd_conn* hc, char* str ,unsigned int size);
 typedef int (*FUNC_CGI_HANDLE)( httpd_conn* hc );
 int CVI_THTTPD_RegisterCgiHandle(FUNC_CGI_HANDLE func_cgi_handle);
+typedef int (*PTR_FUNC_InternalCgiProc)( httpd_conn* hc );
+typedef int (*PTR_FUNC_UploadFile_Open)( const char* path, unsigned int size, httpd_conn* hc, FILE** fp);
+typedef int (*PTR_FUNC_UploadFile_Write)( const unsigned char* data, unsigned int size, FILE* fp);
+char* CVI_THTTPGETURL();
+char* CVI_GETUPFILENAME();
 /* end of add */
 
 #ifdef __cplusplus

@@ -1,6 +1,6 @@
 /* config.h - configuration defines for thttpd and libhttpd
 **
-** Copyright © 1995,1998,1999,2000,2001 by Jef Poskanzer <jef@mail.acme.com>.
+** Copyright ï¿½ 1995,1998,1999,2000,2001 by Jef Poskanzer <jef@mail.acme.com>.
 ** All rights reserved.
 **
 ** Redistribution and use in source and binary forms, with or without
@@ -68,15 +68,19 @@
 /* When virtual hosting, enable the central directory on every host: */
 #define CGI_PATTERN "/*/cgi-bin/*"
 #endif
-#define INTERNAL_CGI_PATTERN "cgi/"
 
+#define XML_PATTERN "custom=1"
+#define CGI_PATTERN "cgi-bin/Config.cgi"
+#define THUMB_PATTERN "thumb/"
+#define MENU_PATTERN "cammenu"
+#define APP_PATTERN "app"
 /* CONFIGURE: How many seconds to allow CGI programs to run before killing
 ** them.  This is in case someone writes a CGI program that goes into an
 ** infinite loop, or does a massive database lookup that would take hours,
 ** or whatever.  If you don't want any limit, comment this out, but that's
 ** probably a really bad idea.
 */
-#define CGI_TIMELIMIT 300
+#define CGI_TIMELIMIT 30
 
 /* CONFIGURE: Maximum number of simultaneous CGI programs allowed.
 ** If this many are already running, then attempts to run more will
@@ -91,7 +95,7 @@
 /* CONFIGURE: How many seconds to allow for reading the initial request
 ** on a new connection.
 */
-#define IDLE_READ_TIMELIMIT 300
+#define IDLE_READ_TIMELIMIT 60
 
 /* CONFIGURE: How many seconds before an idle connection gets closed.
 */

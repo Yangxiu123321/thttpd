@@ -1,6 +1,6 @@
 /* libhttpd.c - HTTP protocol library
 **
-** Copyright © 1995,1998,1999,2000,2001,2015 by
+** Copyright ï¿½ 1995,1998,1999,2000,2001,2015 by
 ** Jef Poskanzer <jef@mail.acme.com>. All rights reserved.
 **
 ** Redistribution and use in source and binary forms, with or without
@@ -198,13 +198,31 @@ static long long atoll( const char* str );
 ** of a hack but it seems to do the right thing.
 */
 static int sub_process = 0;
+static PTR_FUNC_InternalCgiProc s_pfunInternalProc = NULL;
+static PTR_FUNC_UploadFile_Open s_pfunFopen = NULL;
+static PTR_FUNC_UploadFile_Write s_pfunFwrite = NULL;
 
 static FUNC_CGI_HANDLE pFunc_cgi_handle = NULL;
+char urlfilename[256];
+char upfilename[32];
 int CVI_THTTPD_RegisterCgiHandle(FUNC_CGI_HANDLE pfunInternalCgiProc)
 {
     pFunc_cgi_handle = pfunInternalCgiProc;
     return 0;
 }
+
+int HI_THTTPD_RegisterUploadFileProc(PTR_FUNC_UploadFile_Open pfunFopen,PTR_FUNC_UploadFile_Write pfunFwrite)
+{
+    s_pfunFopen = pfunFopen;
+    s_pfunFwrite = pfunFwrite;
+    return 0;
+}
+
+/* int CVI_THTTPD_RegisterHandle(FUNC_CGI_HANDLE pfunInternalProc)
+{
+    pFunc_handle = pfunInternalProc;
+    return 0;
+} */
 
 static void
 check_options( void )
@@ -214,7 +232,6 @@ check_options( void )
     exit( 1 );
 #endif /* both */
     }
-
 
 static void
 free_httpd_server( httpd_server* hs )
@@ -567,6 +584,19 @@ add_response( httpd_conn* hc, char* str )
     size_t len;
 
     len = strlen( str );
+    httpd_realloc_str( &hc->response, &hc->maxresponse, hc->responselen + len );
+    (void) memmove( &(hc->response[hc->responselen]), str, len );
+    hc->responselen += len;
+    }
+
+/* Append a string to the buffer waiting to be sent as response. */
+void
+add_customresponse( httpd_conn* hc, char* str ,unsigned int size)
+    {
+    size_t len;
+
+    len = size;
+	send_mime(hc, 200, ok200title, hc->encodings, "",hc->type, size, (time_t)0);
     httpd_realloc_str( &hc->response, &hc->maxresponse, hc->responselen + len );
     (void) memmove( &(hc->response[hc->responselen]), str, len );
     hc->responselen += len;
@@ -1191,9 +1221,9 @@ send_dirredirect( httpd_conn* hc )
 
     if ( hc->query[0] != '\0')
 	{
-	char* cp = strchr( hc->encodedurl, '?' );
-	if ( cp != (char*) 0 )	/* should always find it */
-	    *cp = '\0';
+	//char* cp = strchr( hc->encodedurl, '?' );
+	//if ( cp != (char*) 0 )	/* should always find it */
+	//    *cp = '\0';
 	httpd_realloc_str(
 	    &location, &maxlocation,
 	    strlen( hc->encodedurl ) + 2 + strlen( hc->query ) );
@@ -1494,7 +1524,11 @@ expand_symlinks( char* path, char** restP, int no_symlink_check, int tildemapped
 	*/
 	struct stat sb;
 	if (( stat( path, &sb ) != -1 )
-        ||(NULL!=strstr(path,INTERNAL_CGI_PATTERN)))
+        ||(NULL!=strstr(path,XML_PATTERN))
+		||(NULL!=strstr(path,CGI_PATTERN))
+		||(NULL!=strstr(path,THUMB_PATTERN))
+		||(NULL!=strstr(path,MENU_PATTERN))
+		||(NULL!=strstr(path,APP_PATTERN)))
 	    {
 	    checkedlen = strlen( path );
 	    httpd_realloc_str( &checked, &maxchecked, checkedlen );
@@ -1694,7 +1728,7 @@ httpd_get_conn( httpd_server* hs, int listen_fd, httpd_conn* hc )
     if ( ! hc->initialized )
 	{
 	hc->read_size = 0;
-	httpd_realloc_str( &hc->read_buf, &hc->read_size, 500 );
+	httpd_realloc_str( &hc->read_buf, &hc->read_size, 300 );
 	hc->maxdecodedurl =
 	    hc->maxorigfilename = hc->maxexpnfilename = hc->maxencodings =
 	    hc->maxpathinfo = hc->maxquery = hc->maxaccept =
@@ -1792,6 +1826,7 @@ httpd_get_conn( httpd_server* hs, int listen_fd, httpd_conn* hc )
     hc->keep_alive = 0;
     hc->should_linger = 0;
     hc->file_address = (char*) 0;
+    hc->distrib_flag = 0;
     return GC_OK;
     }
 
@@ -2077,7 +2112,7 @@ httpd_parse_request( httpd_conn* hc )
 	httpd_realloc_str( &hc->query, &hc->maxquery, strlen( cp ) );
 	(void) strcpy( hc->query, cp );
 	/* Remove query from (decoded) origfilename. */
-	cp = strchr( hc->origfilename, '?' );
+    cp = strchr( hc->origfilename, '~' );
 	if ( cp != (char*) 0 )
 	    *cp = '\0';
 	}
@@ -2319,6 +2354,9 @@ httpd_parse_request( httpd_conn* hc )
 	&hc->expnfilename, &hc->maxexpnfilename, strlen( hc->origfilename ) );
     (void) strcpy( hc->expnfilename, hc->origfilename );
 
+	if ( hc->expnfilename[0] == '\0' && hc->method != METHOD_POST)
+	(void) strcpy( hc->expnfilename, "custom=1" );
+
     /* Tilde mapping. */
     if ( hc->expnfilename[0] == '~' )
 	{
@@ -2492,8 +2530,16 @@ httpd_close_conn( httpd_conn* hc, struct timeval* nowP )
 	}
     if ( hc->conn_fd >= 0 )
 	{
-	(void) close( hc->conn_fd );
-	hc->conn_fd = -1;
+        if(hc->distrib_flag == 1)
+        {
+            /*this fd is distrib,not close in httpd_close_conn*/
+            hc->conn_fd = -1;
+        }
+        else
+        {
+            (void)close( hc->conn_fd );
+            hc->conn_fd = -1;
+        }
 	}
     }
 
@@ -2589,6 +2635,9 @@ figure_mime( httpd_conn* hc )
     int i, top, bot, mid;
     int r;
     char* default_type = "text/plain; charset=%s";
+	char* xml_type = "text/xml; charset=%s";
+	char* cJSON_type = "application/json; charset=%s";
+	char* image_type = "image/jpeg; charset=%s";
 
     /* Peel off encoding extensions until there aren't any more. */
     n_me_indexes = 0;
@@ -2596,12 +2645,27 @@ figure_mime( httpd_conn* hc )
 	{
 	for ( dot = prev_dot - 1; dot >= hc->expnfilename && *dot != '.'; --dot )
 	    ;
+	if(NULL != strstr(hc->expnfilename, THUMB_PATTERN) ||
+		NULL != strstr(hc->expnfilename, "getthumbnail")) {
+		hc->type = image_type;
+		goto done;
+	}
+	if(NULL != strstr(hc->expnfilename, MENU_PATTERN)) {
+		hc->type = xml_type;
+		goto done;
+	}
 	if ( dot < hc->expnfilename )
 	    {
 	    /* No dot found.  No more encoding extensions, and no type
 	    ** extension either.
 	    */
-	    hc->type = default_type;
+	    if(NULL != strstr(hc->expnfilename, XML_PATTERN)){
+			hc->type = xml_type;
+		}else if(NULL != strstr(hc->expnfilename, APP_PATTERN)){
+			hc->type = cJSON_type;
+		}else{
+			hc->type = default_type;
+		}
 	    goto done;
 	    }
 	ext = dot + 1;
@@ -2703,6 +2767,183 @@ cgi_kill( ClientData client_data, struct timeval* nowP )
     }
 #endif /* CGI_TIMELIMIT */
 
+static ssize_t read_head(int fd, void *buf, size_t count)
+{
+    ssize_t numRead;    /* # of bytes fetched by last read()*/
+    ssize_t totRead;    /* Total bytes read so far*/
+    unsigned char *buffer;
+
+    if (count <= 0 || buf == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    buffer = buf;
+    totRead = 0;
+
+    while (totRead < count) {
+        numRead = read(fd, &(buffer[totRead]), 1);
+        if (numRead == -1) {
+            if (errno == EINTR || errno == EAGAIN) {
+                /*Interrupted ----> restart read()*/
+                usleep(1000*500);
+                continue;
+            } else {
+                printf("[%s](%d)errno=%d:%s\n", __func__, __LINE__, errno, strerror(errno));
+                return -1;
+            }
+        } else if (numRead == 0) {
+            /* EOF*/
+             break;
+        } else {
+            totRead ++;
+            if(totRead >= 2) {
+                if (buffer[totRead-1]== '\n'
+                  &&buffer[totRead-2]== '\r'
+                  &&buffer[totRead-3]== '\n'
+                  &&buffer[totRead-4]== '\r') {
+                  break;
+    	        }
+            }
+        }
+    }
+    return totRead;
+}
+
+static int CVI_UPFILENAME(char* upfile)
+{
+	memset(upfilename, 0, 32);
+	memcpy(upfilename, upfile, 32);
+	return 0;
+}
+
+static int upload_file(httpd_conn *hc)
+{
+#define RECV_BUF_LEN  (1024*1024)
+    char RecvBuf[RECV_BUF_LEN];
+    size_t DatLen = 0;
+    size_t Headlen = 0;
+    size_t BoundaryLen = 0;
+    char *pboundary = strstr(hc->contenttype, "boundary=");
+    char filepath[PATH_MAX];
+    FILE *fp = NULL;
+	size_t DataSize = 0;
+	fd_set pending_data;
+    struct timeval block_time;
+	unsigned char timeout_times = 0;
+	int error = 0;
+
+    if (NULL != pboundary) {
+        BoundaryLen = strnlen(pboundary, hc->read_idx) - strlen("boundary=");
+    }
+
+    if (strcmp(hc->useragent, "") == 0) {
+        DataSize = hc->contentlength - Headlen - BoundaryLen - strlen("boundary=") + 1;
+    } else {
+        Headlen = read_head(hc->conn_fd, RecvBuf, RECV_BUF_LEN);
+        if (0 >= Headlen) {
+            printf("[%s](%d)read_head err.Headlen=%d\n", __func__, __LINE__, Headlen);
+            send_mime(hc, 500, err500title, hc->encodings, "",hc->type, (off_t)-1, (time_t)0);
+            return -1;
+        }
+        //DataSize = hc->contentlength-Headlen-BoundaryLen -8 - 111;
+        DataSize = hc->contentlength-Headlen-BoundaryLen - 119;
+        //size_t DataSize = hc->contentlength - Headlen;
+        char *filename = strstr(RecvBuf,"filename=");
+        if (NULL == filename) {
+            printf("[%s](%d)not found filename\n", __func__, __LINE__);
+			send_mime(hc, 500, err500title, hc->encodings, "", hc->type, (off_t)-1, (time_t)0);
+            return -1;
+        }
+        filename += strlen("filename=") + 1;
+		filename = strtok(filename, "\"");
+		CVI_UPFILENAME(filename);
+		snprintf(filepath, sizeof(filepath), "mnt/sd/%s", filename);
+		printf("[%s](%d)filepath=%s %d\n", __func__, __LINE__, filepath, (hc->read_size-hc->checked_idx));
+    }
+
+    if (s_pfunFopen) {
+        s_pfunFopen(filepath, DataSize, hc, &fp);
+    } else {
+        fp=fopen(filepath, "w+");
+    }
+
+    if (NULL == fp) {
+        printf("[%s](%d)fopen %s fail.errno=%d:%s\n", __func__, __LINE__, filepath, errno, strerror(errno));
+        send_mime(hc, 500, err500title, hc->encodings, "",hc->type, (off_t)-1, (time_t)0);
+        return -1;
+    }
+
+    while (DatLen < DataSize) {
+        FD_ZERO(&pending_data);
+        FD_SET(hc->conn_fd, &pending_data);
+        block_time.tv_sec = 2;
+        block_time.tv_usec = 0;
+        error = 0;
+
+        switch (select((hc->conn_fd) + 1, &pending_data, NULL, NULL, &block_time)) {
+            case 0:
+                timeout_times++;
+                break;
+            case -1:
+                error = 1;
+                break;
+            default:
+                if (FD_ISSET(hc->conn_fd, &pending_data)) {
+                    ssize_t retval = read(hc->conn_fd, RecvBuf, MIN((DataSize-DatLen), RECV_BUF_LEN));
+                    if (retval < 0) {
+                        if (errno == EINTR || errno == EAGAIN) {
+                            /*Interrupted ----> restart read()*/
+                            usleep(1000*500);
+                            continue;
+                        } else {
+                            error = 1;
+                            printf("errno=%d:%s\n",errno,strerror(errno));
+                            break;
+                        }
+                    } else if (retval == 0) {
+                        if(DatLen != DataSize) {
+                            error = 1;
+                            printf("errno=%d:%s\n", errno, strerror(errno));
+                        }
+                        /* EOF*/
+                        break;
+                    } else {
+                        if(s_pfunFwrite) {
+                            s_pfunFwrite((const unsigned char*)RecvBuf, retval, fp);
+                        } else {
+                            if(retval != fwrite(RecvBuf, 1, retval, fp)) {
+                                printf("[%s](%d)fwrite %s fail.errno=%d:%s\n", __func__, __LINE__, filepath, errno, strerror(errno));
+                                fclose(fp);
+                                send_mime(hc, 500, err500title, hc->encodings, "",hc->type, (off_t)-1, (time_t)0);
+                                return -1;
+                            }
+                        }
+                        DatLen+=retval;
+                    }
+                } else {
+                    error = 1;
+            }
+            break;
+        }
+        if ((timeout_times >= 5) || (error == 1)) {
+            error = 1;
+            printf("rec time out or file error!\n");
+            break;
+        }
+    }
+    fflush(fp);
+    fclose(fp);
+    if(s_pfunFwrite) {
+        s_pfunFwrite((const unsigned char*)NULL, 0, NULL);
+    }
+    if(error == 0) {
+        printf("\nrecv file:%s over,length=%u\n", filepath, DatLen);
+        read(hc->conn_fd, RecvBuf, hc->contentlength - Headlen - DataSize);
+        send_mime(hc, 200, ok200title, hc->encodings, "",hc->type, (off_t)-1, (time_t)0);
+    }
+    return 0;
+}
 
 #ifdef GENERATE_INDEXES
 
@@ -3002,6 +3243,12 @@ mode  links    bytes  last-changed  name\n\
 	hc->bytes_sent = CGI_BYTECOUNT;
 	hc->should_linger = 0;
 	}
+    else if( hc->method == METHOD_POST )
+    {
+        closedir( dirp );
+		//printf("[%s](%d)\n",__func__,__LINE__);
+        return upload_file( hc );
+    }
     else
 	{
 	closedir( dirp );
@@ -3289,9 +3536,6 @@ cgi_interpose_output( httpd_conn* hc, int rfd )
     */
     httpd_clear_ndelay( hc->conn_fd );
 
-    int flags =1;
-    setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY, (void *)&flags, sizeof(flags));
-
     /* Slurp in all headers. */
     //headers_size = 0;
     //httpd_realloc_str( &headers, &headers_size, 500 );
@@ -3572,6 +3816,8 @@ cgi_child( httpd_conn* hc )
 
     /* Default behavior for SIGPIPE. */
 #ifdef HAVE_SIGSET
+    typedef void (*sighandler_t)(int);
+    extern sighandler_t sigset(int sig, sighandler_t disp);
     (void) sigset( SIGPIPE, SIG_DFL );
 #else /* HAVE_SIGSET */
     (void) signal( SIGPIPE, SIG_DFL );
@@ -3586,7 +3832,6 @@ cgi_child( httpd_conn* hc )
     httpd_write_response( hc );
     _exit( 1 );
     }
-
 
 static int
 cgi( httpd_conn* hc )
@@ -3637,7 +3882,23 @@ cgi( httpd_conn* hc )
     return 0;
     }
 
+char* CVI_THTTPGETURL()
+{
+	return urlfilename;
+}
 
+char* CVI_GETUPFILENAME()
+{
+	return upfilename;
+}
+
+int CVI_THTTPSETURL(char* urlname)
+{
+	memset(urlfilename, 0, sizeof(urlfilename));
+	memcpy(urlfilename, urlname, 256);
+
+    return 0;
+}
 
 static int
 really_start_request( httpd_conn* hc, struct timeval* nowP )
@@ -3656,20 +3917,29 @@ really_start_request( httpd_conn* hc, struct timeval* nowP )
 
     expnlen = strlen( hc->expnfilename );
 
-    if((NULL != strstr(hc->expnfilename, INTERNAL_CGI_PATTERN)) &&
-		(NULL != pFunc_cgi_handle))
+    if((NULL!=strstr(hc->expnfilename,XML_PATTERN))||
+	   (NULL!=strstr(hc->expnfilename,CGI_PATTERN))||
+	   (NULL!=strstr(hc->expnfilename,THUMB_PATTERN))||
+	   (NULL!=strstr(hc->expnfilename,MENU_PATTERN))||
+	   (NULL!=strstr(hc->expnfilename,APP_PATTERN))&&
+	   (NULL!=pFunc_cgi_handle))
     {
-        figure_mime( hc );
-		send_mime(hc, 200, ok200title, hc->encodings, "",hc->type, (off_t)-1, (time_t)0);
+		figure_mime( hc );
+        CVI_THTTPSETURL(hc->encodedurl);
+        if(hc->method == METHOD_POST) {
+            printf("[%s](%d)\n",__func__,__LINE__);
+            upload_file( hc );
+        }
         pFunc_cgi_handle(hc);
-		return 0;
+
+        return 0;
     }
     /* Stat the file. */
     if ( stat( hc->expnfilename, &hc->sb ) < 0 )
-	{
-	httpd_send_err( hc, 500, err500title, "", err500form, hc->encodedurl );
-	return -1;
-	}
+    {
+    httpd_send_err( hc, 500, err500title, "", err500form, hc->encodedurl );
+    return -1;
+    }
 #if 0
     /* Is it world-readable or world-executable?  We check explicitly instead
     ** of just trying to open it, so that no one ever gets surprised by
@@ -3707,8 +3977,16 @@ really_start_request( httpd_conn* hc, struct timeval* nowP )
 	     strcmp( hc->origfilename, "." ) != 0 &&
 	     hc->origfilename[strlen( hc->origfilename ) - 1] != '/' )
 	    {
-	    send_dirredirect( hc );
-	    return -1;
+            if(hc->method == METHOD_POST)
+            {
+            	printf("[%s](%d)\n",__func__,__LINE__);
+                upload_file( hc );
+            }
+            else
+            {
+                send_dirredirect( hc );
+            }
+	        return -1;
 	    }
 
 	/* Check for an index file. */
@@ -3730,6 +4008,7 @@ really_start_request( httpd_conn* hc, struct timeval* nowP )
 
 	/* Nope, no index file, so it's an actual directory request. */
 #ifdef GENERATE_INDEXES
+#if 0
 	/* Directories must be readable for indexing. */
 	if ( ! ( hc->sb.st_mode & S_IROTH ) )
 	    {
@@ -3743,6 +4022,7 @@ really_start_request( httpd_conn* hc, struct timeval* nowP )
 		hc->encodedurl );
 	    return -1;
 	    }
+#endif
 #ifdef AUTH_FILE
 	/* Check authorization for this directory. */
 	if ( auth_check( hc, hc->expnfilename ) == -1 )

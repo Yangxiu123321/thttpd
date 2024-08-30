@@ -1,6 +1,6 @@
 /* thttpd.c - tiny/turbo/throttling HTTP server
 **
-** Copyright © 1995,1998,1999,2000,2001,2015 by
+** Copyright ï¿½ 1995,1998,1999,2000,2001,2015 by
 ** Jef Poskanzer <jef@mail.acme.com>. All rights reserved.
 **
 ** Redistribution and use in source and binary forms, with or without
@@ -138,7 +138,7 @@ static int httpd_conn_count;
 
 
 static httpd_server* hs = (httpd_server*) 0;
-int terminate = 0;
+static int terminate = 0;
 time_t start_time, stats_time;
 long stats_connections;
 off_t stats_bytes;
@@ -147,7 +147,18 @@ int stats_simultaneous;
 char gDirPath[128] = {0};
 static int gChdirFlag = 0;
 
-static volatile int got_hup, got_usr1, watchdog_flag;
+void cvi_net_terminate(int t)
+{
+	terminate = t;
+}
+
+//static volatile int got_hup, got_usr1, watchdog_flag;
+static PTR_FUNC_DistribLink s_pfunDistribLink=NULL;
+int HI_THTTPD_RegisterDistribLink(PTR_FUNC_DistribLink pfunDistribLink)
+{
+    s_pfunDistribLink = pfunDistribLink;
+    return 0;
+}
 
 
 /* Forwards. */
@@ -372,7 +383,7 @@ re_open_logfile( void )
 
 //int
 //main( int argc, char** argv )
-void* thttpd_start_main(void* pvParam)
+void thttpd_start_main(void* pvParam)
     {
     //char* cp;
     //struct passwd* pwd;
@@ -411,7 +422,7 @@ void* thttpd_start_main(void* pvParam)
 	{
 	syslog( LOG_ERR, "can't find any valid address" );
 	(void) fprintf( stderr, "%s: can't find any valid address\n", argv0 );
-	return (void*)-1;
+	return (void)-1;
 	}
 
     /* Throttle file. */
@@ -573,20 +584,10 @@ void* thttpd_start_main(void* pvParam)
     if ( max_connects < 0 )
 	{
 	syslog( LOG_CRIT, "fdwatch initialization failure" );
-	return (void*)-1;
+	return (void)-1;
 	}
     max_connects -= SPARE_FDS;
 
-	if(gChdirFlag)
-	{
-		if ( chdir( gDirPath ) < 0 )
-		{
-			syslog( LOG_CRIT, "data_dir chdir - %m" );
-			perror( "data_dir chdir" );
-			return -1;
-		}
-	}
-	
 #if 0
     /* Chroot if requested. */
     if ( do_chroot )
@@ -677,19 +678,19 @@ void* thttpd_start_main(void* pvParam)
 	no_symlink_check, do_vhost, do_global_passwd, url_pattern,
 	local_pattern, no_empty_referrers );
     if ( hs == (httpd_server*) 0 )
-    return (void*)-1;
+    return (void)-1;
 
     /* Set up the occasional timer. */
     if ( tmr_create( (struct timeval*) 0, occasional, JunkClientData, OCCASIONAL_TIME * 1000L, 1 ) == (Timer*) 0 )
 	{
 	syslog( LOG_CRIT, "tmr_create(occasional) failed" );
-	return (void*)-1;
+	return (void)-1;
 	}
     /* Set up the idle timer. */
     if ( tmr_create( (struct timeval*) 0, idle, JunkClientData, 5 * 1000L, 1 ) == (Timer*) 0 )
 	{
 	syslog( LOG_CRIT, "tmr_create(idle) failed" );
-	return (void*)-1;
+	return (void)-1;
 	}
     if ( numthrottles > 0 )
 	{
@@ -697,7 +698,7 @@ void* thttpd_start_main(void* pvParam)
 	if ( tmr_create( (struct timeval*) 0, update_throttles, JunkClientData, THROTTLE_TIME * 1000L, 1 ) == (Timer*) 0 )
 	    {
 	    syslog( LOG_CRIT, "tmr_create(update_throttles) failed" );
-        return (void*)-1;
+        return (void)-1;
 	    }
 	}
 #ifdef STATS_TIME
@@ -754,7 +755,7 @@ void* thttpd_start_main(void* pvParam)
     if ( connects == (connecttab*) 0 )
 	{
 	syslog( LOG_CRIT, "out of memory allocating a connecttab" );
-	return (void*)-1;
+	return (void)-1;
 	}
     for ( cnum = 0; cnum < max_connects; ++cnum )
 	{
@@ -794,7 +795,7 @@ void* thttpd_start_main(void* pvParam)
 	    if ( errno == EINTR || errno == EAGAIN )
 		continue;       /* try again */
 	    syslog( LOG_ERR, "fdwatch - %m" );
-        return (void*)-1;
+        return (void)-1;
 	    }
 	(void) gettimeofday( &tv, (struct timezone*) 0 );
 
@@ -836,6 +837,7 @@ void* thttpd_start_main(void* pvParam)
 	    if ( ! fdwatch_check_fd( hc->conn_fd ) )
 		/* Something went wrong. */
 		clear_connection( c, &tv );
+		//printf("c->conn_state = %d\n", c->conn_state);
 	    else
 		switch ( c->conn_state )
 		    {
@@ -865,7 +867,7 @@ void* thttpd_start_main(void* pvParam)
     shut_down();
     syslog( LOG_NOTICE, "exiting" );
     //closelog();
-	return 0;
+	return (void)0;
     }
 
 
@@ -1612,12 +1614,67 @@ handle_newconnect( struct timeval* tvP, int listen_fd )
 	}
     }
 
+static ssize_t read_head(int fd, void *buf, size_t count)
+{
+    ssize_t numRead;    /* # of bytes fetched by last read()*/
+    ssize_t totRead;    /* Total bytes read so far*/
+    unsigned char *buffer;
+
+    if (count <= 0 || buf == NULL){
+        errno = EINVAL;
+        return -1;
+    }
+
+    buffer = buf;
+    totRead = 0;
+
+    while (totRead<count)
+    {
+        numRead = read(fd, &(buffer[totRead]), 1);
+        if (numRead == -1)
+        {
+            if (errno == EINTR || errno == EAGAIN )
+            {
+                /*Interrupted ----> restart read()*/
+                usleep(1000*500);
+                continue;
+            }
+            else
+            {
+                printf("[%s](%d)errno=%d:%s\n",__func__,__LINE__,errno,strerror(errno));
+                return -1;
+            }
+        }
+        else if (numRead == 0)
+        {
+            /* EOF*/
+             break;
+        }
+        else
+        {
+            totRead ++;
+            if(totRead >=2)
+            {
+    	        if (buffer[totRead-1]== '\n'
+                  &&buffer[totRead-2]== '\r'
+                  &&buffer[totRead-3]== '\n'
+                  &&buffer[totRead-4]== '\r')
+    	        {
+    	        	break;
+    	        }
+            }
+        }
+    }
+    return totRead;
+}
+
+
 
 static void
 handle_read( connecttab* c, struct timeval* tvP )
     {
-    int sz;
-    ClientData client_data;
+    int sz=0;
+    //ClientData client_data;
     httpd_conn* hc = c->hc;
 
     /* Is there room in our buffer to read more bytes? */
@@ -1634,7 +1691,7 @@ handle_read( connecttab* c, struct timeval* tvP )
 	}
 
     /* Read some more bytes. */
-    sz = read(
+    sz = read_head(
 	hc->conn_fd, &(hc->read_buf[hc->read_idx]),
 	hc->read_size - hc->read_idx );
     if ( sz == 0 )
@@ -1659,6 +1716,19 @@ handle_read( connecttab* c, struct timeval* tvP )
 	}
     hc->read_idx += sz;
     c->active_at = tvP->tv_sec;
+	/*receive data from client, use s_pfunDistribLink to do corresponding action*/
+    if(s_pfunDistribLink != NULL)
+    {
+		int s32Ret = 0;
+		hc->read_buf[hc->read_idx] = '\0';
+		s32Ret = s_pfunDistribLink(hc->conn_fd,hc->read_buf,hc->read_idx);
+        if(WEBSERVER_NO_DISTRIBLINK!=s32Ret)
+        {
+		    hc->distrib_flag = 1;
+		    finish_connection( c, tvP );
+            return;
+        }
+    }
 
     /* Do we have a complete request yet? */
     switch ( httpd_got_request( hc ) )
@@ -2057,7 +2127,10 @@ clear_connection( connecttab* c, struct timeval* tvP )
 	if ( c->conn_state != CNST_PAUSING )
 	    fdwatch_del_fd( c->hc->conn_fd );
 	c->conn_state = CNST_LINGERING;
-	shutdown( c->hc->conn_fd, SHUT_WR );
+    if(c->hc->distrib_flag != 1)
+    {
+	    shutdown( c->hc->conn_fd, SHUT_WR );
+    }
 	fdwatch_add_fd( c->hc->conn_fd, c, FDW_READ );
 	client_data.p = c;
 	if ( c->linger_timer != (Timer*) 0 )
