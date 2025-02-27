@@ -147,7 +147,7 @@ int stats_simultaneous;
 char gDirPath[128] = {0};
 static int gChdirFlag = 0;
 
-void cvi_net_terminate(int t)
+void thttpd_net_terminate(int t)
 {
 	terminate = t;
 }

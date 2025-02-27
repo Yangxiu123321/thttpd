@@ -17,8 +17,7 @@ int HI_THTTPD_RegisterDistribLink(PTR_FUNC_DistribLink pfunDistribLink);
 
 void thttpd_start_main(void* pvParam);
 int set_video_path(const char* path);
-int cvi_url_handle(char* urlfilename);
-void cvi_net_terminate(int t);
+void thttpd_net_terminate(int t);
 
 #ifdef __cplusplus
 #if __cplusplus
